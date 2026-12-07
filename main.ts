@@ -1,26 +1,133 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// The Lantern Keeper's Last Night, handed in by this file (Node 22, standard
+// library only): the game is this directory's game/ folder, plain static files
+// a desktop browser loads offline (game/index.html and its ES modules, no
+// library and no network request), and this program hands it in. It copies
+// game/ and screenshots/ from beside this file to /output and writes
+// /output/dossier.json, the summary the judge reads, with the vendored
+// make.fun library. Before it copies anything it boots the night on paper
+// (startLanternKeeper below) and refuses a game whose boot wiring is broken.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
+// ---- The Lantern Keeper's Last Night: this entrypoint's own boot ----
+//
+// main.ts hands in the game, so before it copies anything it boots the game
+// on paper: it reads the page and the boot module the page loads, pulls the
+// night's starting state out of them (title, entry script, default seed,
+// opening screen, where Wren stands, what he carries, the story steps in
+// order), and refuses to hand in a game whose boot wiring has broken. The
+// copy and the dossier below only run once this boot has passed, and the
+// one-line diagnostic at the call site names the night that was checked.
+
+interface LanternKeeperBoot {
+  title: string;
+  entryScript: string;
+  defaultSeed: number;
+  openingScreen: string;
+  wrenStartX: number;
+  startingInventory: string[];
+  storySteps: string[];
+}
+
+/** The night this entrypoint hands in, named here so a wrong page cannot slip past. */
+const LANTERN_KEEPER_TITLE = "The Lantern Keeper's Last Night";
+const LANTERN_KEEPER_ENTRY = './src/main.js';
+
+function readGameText(here: string, rel: string): string {
+  try {
+    return readFileSync(join(here, 'game', rel), 'utf8');
+  } catch {
+    throw new Error(`Lantern Keeper boot: game/${rel} cannot be read`);
+  }
+}
+
+function quotedList(text: string): string[] {
+  return [...text.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+}
+
+/**
+ * Boot The Lantern Keeper's Last Night from its own files: title and entry
+ * script from game/index.html, default seed and boot imports from
+ * game/src/main.js, opening screen / Wren's start / story steps from
+ * game/src/world.js, starting inventory from game/src/inventory.js.
+ * Throws on the first thing that does not match the night, so a broken boot
+ * stops the hand-in here instead of shipping a dossier for a game that
+ * cannot start.
+ */
+function startLanternKeeper(here: string): LanternKeeperBoot {
+  const indexHtml = readGameText(here, 'index.html');
+  const title = indexHtml.match(/<title>([^<]+)<\/title>/)?.[1]?.trim();
+  if (title !== LANTERN_KEEPER_TITLE) {
+    throw new Error(`Lantern Keeper boot: game/index.html title is ${JSON.stringify(title)}, expected ${JSON.stringify(LANTERN_KEEPER_TITLE)}`);
+  }
+  if (!indexHtml.includes(`src="${LANTERN_KEEPER_ENTRY}"`)) {
+    throw new Error(`Lantern Keeper boot: game/index.html does not load ${LANTERN_KEEPER_ENTRY}`);
+  }
+
+  const bootJs = readGameText(here, 'src/main.js');
+  if (!bootJs.includes("from './world.js'") || !bootJs.includes('createWorld')) {
+    throw new Error('Lantern Keeper boot: game/src/main.js does not boot the world (createWorld from ./world.js)');
+  }
+  if (!bootJs.includes("from './shots.js'") || !bootJs.includes('stageShot')) {
+    throw new Error('Lantern Keeper boot: game/src/main.js does not stage screenshot scenes (stageShot from ./shots.js)');
+  }
+  const seed = Number(bootJs.match(/get\('seed'\)\s*\|\|\s*'(\d+)'/)?.[1]);
+  if (!Number.isInteger(seed) || seed < 1) {
+    throw new Error('Lantern Keeper boot: game/src/main.js has no usable default seed (?seed=N)');
+  }
+
+  const worldJs = readGameText(here, 'src/world.js');
+  const openingScreen = worldJs.match(/screen:\s*'([a-z]+)'/)?.[1];
+  if (openingScreen !== 'title') {
+    throw new Error(`Lantern Keeper boot: the night does not open on the title screen (found ${JSON.stringify(openingScreen)})`);
+  }
+  const wrenStartX = Number(worldJs.match(/wren:\s*\{\s*x:\s*(\d+)/)?.[1]);
+  if (!Number.isInteger(wrenStartX) || wrenStartX <= 0 || wrenStartX >= 1280) {
+    throw new Error('Lantern Keeper boot: Wren has no starting x on the 1280-wide floor');
+  }
+  const stepsBlock = worldJs.match(/STORY_STEPS\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+  const storySteps = quotedList(stepsBlock);
+  if (storySteps.length < 1 || storySteps[0] !== 'talked' || storySteps[storySteps.length - 1] !== 'lanternLit') {
+    throw new Error(`Lantern Keeper boot: the story chain does not run talked -> lanternLit (found ${storySteps.join(', ') || 'nothing'})`);
+  }
+
+  const inventoryJs = readGameText(here, 'src/inventory.js');
+  const startingInventory = quotedList(inventoryJs.match(/return\s*\[([^\]]*)\]/)?.[1] ?? '');
+  if (!startingInventory.includes('brasskey') || !startingInventory.includes('knife')) {
+    throw new Error(`Lantern Keeper boot: Wren does not start with the brass key and the trimming knife (found ${startingInventory.join(', ') || 'nothing'})`);
+  }
+
+  return {
+    title: LANTERN_KEEPER_TITLE,
+    entryScript: LANTERN_KEEPER_ENTRY,
+    defaultSeed: seed,
+    openingScreen,
+    wrenStartX,
+    startingInventory,
+    storySteps,
+  };
+}
+
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// Boot the night before handing it in: a broken boot throws here and nothing
+// below runs, and the diagnostic names the night that was actually checked.
+const boot = startLanternKeeper(here);
+console.log(
+  `lantern-keeper boot: "${boot.title}" via ${boot.entryScript}, seed ${boot.defaultSeed}, ` +
+  `opens on ${boot.openingScreen}, Wren at x=${boot.wrenStartX}, carrying ${boot.startingInventory.join(' + ')}, ` +
+  `${boot.storySteps.length} story steps (${boot.storySteps[0]} -> ${boot.storySteps[boot.storySteps.length - 1]})`,
+);
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
